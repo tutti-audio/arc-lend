@@ -110,7 +110,9 @@ jobs:
   loom:
     name: loom
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # About 20 minutes with the cached-lend models (8 before them); the
+    # models share the runner's cores, so each one added slows the rest.
+    timeout-minutes: 45
     env:
       RUSTFLAGS: --cfg loom
     steps:
