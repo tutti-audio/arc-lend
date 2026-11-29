@@ -77,6 +77,7 @@ impl<T> Publisher<T> {
 
 mod auto_traits;
 mod claims;
+mod kept;
 mod publisher;
 mod reclaim;
 mod seq;

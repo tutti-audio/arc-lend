@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use crate::current::Current;
+use crate::kept::Kept;
 use crate::slots::Slots;
 use crate::sync::{Mutex, MutexGuard, Ordering, fence};
 
@@ -32,23 +33,44 @@ impl<T> Control<T> {
     /// and one over the retired list (`docs::design`, §4.5). `freeable` must
     /// have room for all of `retired`. Nothing here allocates or drops, so
     /// nothing can unwind with a value half-moved.
-    pub(crate) fn scan(&mut self, freeable: &mut Vec<Arc<T>>) {
+    pub(crate) fn scan(&mut self, freeable: &mut Vec<Arc<T>>) -> Kept {
         // The publisher half of the fence pair. Orders the swap (or, for a
         // reclaim, the last publish's swap) against every reader's claim; see
         // §5 of `docs::design`.
         fence(Ordering::SeqCst);
 
-        let floor = self.slots.read(self.scanned_at);
+        let previous_scan = self.scanned_at;
+        let floor = self.slots.read(previous_scan);
         self.scanned_at = self.seq;
 
         // One order-preserving pass over the retired list, so values are
         // freed oldest first. `extract_if` moves each one at most once;
-        // `freeable` has room for the whole list.
+        // `freeable` has room for the whole list. Whatever stays is counted
+        // by why it stays.
         let slots = &self.slots;
+        let mut kept = Kept::default();
         let unpinned = self.retired.extract_if(.., |(value, seq)| {
-            *seq < floor && !slots.is_announced(Arc::as_ptr(value).addr())
+            if slots.is_announced(Arc::as_ptr(value).addr()) {
+                kept.on_loan += 1;
+                // Retired (by the publish that made `seq + 1`) no later than
+                // the previous scan. A lend that claims after a scan's fence
+                // loads a value no older than the one current at that scan,
+                // so whichever loan announces this value now was already
+                // claimed or announced at the previous scan: one loan, alive
+                // across two scans.
+                if *seq < previous_scan {
+                    kept.on_loan_since_last_scan += 1;
+                }
+                false
+            } else if *seq >= floor {
+                kept.mid_lend += 1;
+                false
+            } else {
+                true
+            }
         });
         freeable.extend(unpinned.map(|(value, _)| value));
+        kept
     }
 }
 

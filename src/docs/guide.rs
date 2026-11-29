@@ -131,6 +131,12 @@
 //! assert_eq!(publisher.reclaim(), 0); // the big one is freed here
 //! ```
 //!
+//! With many cells, add each to a [`Collector`](crate::Collector) and call
+//! its [`tick`](crate::Collector::tick) instead: one call for all of them,
+//! so a cell that has gone quiet is not the one you forget. It holds cells
+//! weakly, and forgets each once its last handle drops. With no writer-side
+//! tick at all, `examples/reclaimer.rs` runs one on a thread of its own.
+//!
 //! ## Decide your own policy for a backlog
 //!
 //! The cell never asserts, logs or panics when old values pile up. If you
@@ -139,6 +145,8 @@
 //! assertion, a metric, a log line. Loans keep at most one value per reader
 //! waiting, so a count well above the number of readers means a reader was
 //! paused mid-read (see below), or a loan is being kept too long.
+//! [`reclaim_kept`](crate::Publisher::reclaim_kept) tells the two apart
+//! ([`Kept`](crate::Kept)).
 //!
 //! ```
 //! # use arc_lend::Publisher;
