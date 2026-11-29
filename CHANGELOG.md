@@ -12,7 +12,8 @@ release may break the API.
 - Two old values whose destructors both panicked, freed by the same `publish`
   or `reclaim`, aborted the process: the second panic ran while unwinding
   from the first. Each is now dropped on its own, and the first panic reaches
-  the caller after the rest are freed, as the docs promise.
+  the caller after the rest are freed, as the docs promise. The cell's own
+  drop, by its last handle, frees its current and old values the same way.
 
 ## [0.2.2] - 2026-11-29
 
