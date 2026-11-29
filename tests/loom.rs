@@ -468,8 +468,8 @@ fn registering_and_dropping_readers() {
     });
 }
 
-/// The cached lend's own models. Each also does the free-safety checks of
-/// the models above on every loan.
+// The cached lend's own models. Each also does the free-safety checks of
+// the models above on every loan.
 
 /// A cached lend's number, on both its paths, against two publishes: never
 /// newer than the value, never going down, and the final cached lend reports
