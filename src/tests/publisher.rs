@@ -34,6 +34,46 @@ fn a_panicking_destructor_does_not_poison_the_cell() {
     assert_eq!(cell.retired_len(), 0);
 }
 
+/// Two old values whose destructors both panic, freed by one publish: both
+/// are dropped, the first panic reaches the caller, and the process does not
+/// abort (as it did when the batch was dropped with `Vec::clear`, whose
+/// unwind dropped the second value and panicked again).
+#[test]
+fn two_panicking_destructors_in_one_publish_do_not_abort() {
+    struct Bomb(Option<&'static str>, Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            if let Some(msg) = self.0 {
+                self.1.fetch_add(1, StdOrdering::SeqCst);
+                panic!("{msg}");
+            }
+        }
+    }
+
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let bomb = |msg| Arc::new(Bomb(msg, dropped.clone()));
+    let cell = Publisher::from_arc(bomb(Some("first")));
+    let (mut a, mut b) = (cell.reader(), cell.reader());
+
+    // Two loans keep two bombs retired, then both are freed at once.
+    let held_a = a.lend();
+    cell.publish(bomb(Some("second")));
+    let held_b = b.lend();
+    cell.publish(bomb(None));
+    drop((held_a, held_b));
+    assert_eq!(cell.retired_len(), 2);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        cell.publish(bomb(None));
+    }));
+    let payload = result.expect_err("the destructors panicked");
+    assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some("first"));
+    assert_eq!(dropped.load(StdOrdering::SeqCst), 2, "both were dropped");
+    assert_eq!(cell.retired_len(), 0);
+    assert!(!cell.cell.control.is_poisoned());
+    assert!(a.lend().0.is_none(), "the cell still works");
+}
+
 /// The publisher's buffers are reused: a publish that frees a value leaves
 /// the emptied buffer for the next, so a steady stream of publishes stops
 /// allocating one per publish.

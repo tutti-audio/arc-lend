@@ -1,6 +1,7 @@
 //! [`Publisher`], and everything that runs on the writer's side: publishing,
 //! reclaiming, registering readers.
 
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use crate::reader::Reader;
@@ -133,7 +134,9 @@ impl<T> Publisher<T> {
     /// # Panics
     ///
     /// If an old value's destructor panics, the panic reaches the caller once
-    /// the lock is released; the cell stays usable, holding the new value.
+    /// the lock is released and every other value due to be freed has been;
+    /// the cell stays usable, holding the new value. If several panic, the
+    /// first one reaches the caller and the others are dropped.
     pub fn publish(&self, value: impl Into<Arc<T>>) {
         // Wrapping a `T` allocates, here, before the lock: if it panics,
         // nothing has changed.
@@ -238,14 +241,27 @@ impl<T> Publisher<T> {
     ///
     /// `T::drop` is arbitrary code: one that publishes to this cell, or
     /// panics, must not run under our mutex.
+    ///
+    /// Each value is dropped on its own, oldest first. `Vec::clear` would go
+    /// on dropping the rest while unwinding from one panic, and a second
+    /// panic there aborts the process; here every value is dropped, and the
+    /// first panic is resumed after the last.
     fn free(&self, mut freeable: Vec<Arc<T>>) {
-        freeable.clear();
+        let mut panicked = None;
+        for value in freeable.drain(..) {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+                panicked.get_or_insert(payload);
+            }
+        }
         // Never waits: if another publisher holds the lock, this buffer is
         // dropped instead and the next publish allocates one.
         if let Ok(mut control) = self.cell.control.try_lock()
             && control.spare.capacity() < freeable.capacity()
         {
             control.spare = freeable;
+        }
+        if let Some(payload) = panicked {
+            resume_unwind(payload);
         }
     }
 
