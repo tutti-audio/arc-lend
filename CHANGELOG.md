@@ -7,6 +7,16 @@ release may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `Collector`: holds many cells weakly and reclaims them all on one `tick`,
+  so a cell that has gone quiet is not left holding old values because
+  nobody called `reclaim` on it.
+- `Publisher::reclaim_kept` and `Kept`: a reclaim that also reports why each
+  value it could not free is kept (on loan, on a loan already alive at the
+  previous scan, or by a reader paused mid-lend).
+- `examples/reclaimer.rs`: a background thread that ticks a `Collector`.
+
 ### Fixed
 
 - Two old values whose destructors both panicked, freed by the same `publish`

@@ -118,8 +118,8 @@ impl Collector {
     pub fn tick(&mut self) -> Kept {
         let mut kept = Kept::default();
         let mut panicked = None;
-        self.cells.retain(|(_, cell)| {
-            match catch_unwind(AssertUnwindSafe(|| cell.reclaim())) {
+        self.cells.retain(
+            |(_, cell)| match catch_unwind(AssertUnwindSafe(|| cell.reclaim())) {
                 Ok(Some(k)) => {
                     kept.add(k);
                     true
@@ -129,8 +129,8 @@ impl Collector {
                     panicked.get_or_insert(payload);
                     true
                 }
-            }
-        });
+            },
+        );
         if let Some(payload) = panicked {
             resume_unwind(payload);
         }

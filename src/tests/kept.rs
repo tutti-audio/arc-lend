@@ -5,7 +5,11 @@ use super::*;
 use crate::Collector;
 
 fn counts(kept: crate::Kept) -> (usize, usize, usize) {
-    (kept.on_loan(), kept.on_loan_since_last_scan(), kept.mid_lend())
+    (
+        kept.on_loan(),
+        kept.on_loan_since_last_scan(),
+        kept.mid_lend(),
+    )
 }
 
 #[test]
@@ -135,7 +139,15 @@ fn a_panicking_cell_does_not_hold_up_the_others() {
 
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector.tick()));
     assert!(result.is_err(), "the bomb's panic reaches the caller");
-    assert_eq!(bombs.retired_len(), 0, "the bomb left the list before it ran");
-    assert_eq!(quiet.retired_len(), 0, "the cell after it was still reclaimed");
+    assert_eq!(
+        bombs.retired_len(),
+        0,
+        "the bomb left the list before it ran"
+    );
+    assert_eq!(
+        quiet.retired_len(),
+        0,
+        "the cell after it was still reclaimed"
+    );
     assert_eq!(collector.len(), 2, "and neither cell was forgotten");
 }

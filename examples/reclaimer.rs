@@ -47,18 +47,16 @@ impl Reclaimer {
                             // A panicking destructor is reported by the panic
                             // hook; every cell was still reclaimed, and the
                             // next tick carries on.
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                                || collector.tick(),
-                            ));
+                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                collector.tick()
+                            }));
                         }
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 // A last pass, so a `Reclaimer` dropped right after a quiet
                 // publish still frees what its loans have let go.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    collector.tick()
-                }));
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector.tick()));
             })?;
         Ok(Self {
             adds: Some(adds),
@@ -97,7 +95,9 @@ struct Frame {
 fn main() {
     let reclaimer = Reclaimer::spawn(Duration::from_millis(2)).expect("spawn the reclaimer");
 
-    let publisher = Publisher::new(Frame { gains: vec![1.0; 64] });
+    let publisher = Publisher::new(Frame {
+        gains: vec![1.0; 64],
+    });
     reclaimer.add(&publisher);
 
     let mut reader = publisher.reader();
