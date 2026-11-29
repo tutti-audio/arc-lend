@@ -1,6 +1,8 @@
 //! The shared cell behind a [`Publisher`](crate::Publisher) and its
 //! [`Reader`](crate::Reader)s: the current value, and the writer's state.
 
+use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
 use crate::current::Current;
@@ -57,17 +59,18 @@ impl<T> Control<T> {
 /// Crate-private: the publisher is the only handle to the writer's side, and
 /// a [`Reader`](crate::Reader) reaches `current` and its own slot alone.
 pub(crate) struct Shared<T> {
-    pub(crate) current: Current<T>,
+    /// Freed by hand in `drop`, before the retired values, so that a panic
+    /// in its destructor does not run theirs during the unwind.
+    pub(crate) current: ManuallyDrop<Current<T>>,
     /// Everything a reader never touches: old values, sequence numbers and
-    /// the slot list. The mutex also serializes writers. (Declared after
-    /// `current`, so the current value is freed before the retired ones.)
+    /// the slot list. The mutex also serializes writers.
     pub(crate) control: Mutex<Control<T>>,
 }
 
 impl<T> Shared<T> {
     pub(crate) fn from_arc(value: Arc<T>) -> Self {
         Self {
-            current: Current::new(value),
+            current: ManuallyDrop::new(Current::new(value)),
             control: Mutex::new(Control {
                 // No capacity reserved: these are only ever touched on the
                 // publisher side, where growing them is allowed.
@@ -90,5 +93,34 @@ impl<T> Shared<T> {
         self.control
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+impl<T> Drop for Shared<T> {
+    /// Frees the current value, then the retired ones oldest first, each on
+    /// its own, as `Publisher::free` does: a field-by-field drop would run
+    /// the rest while unwinding from one panic, and a second panic there
+    /// aborts. The first panic is resumed once all are freed; what is left
+    /// to drop after it (the slots, empty buffers) runs no `T::drop`.
+    fn drop(&mut self) {
+        let retired = std::mem::take(&mut self.lock().retired);
+        let mut panicked = None;
+        let current = AssertUnwindSafe(|| {
+            // SAFETY: `current` is dropped here once, and nothing reads it
+            // after: this is the cell's own drop, so no `Reader` or
+            // `Publisher` is left to.
+            unsafe { ManuallyDrop::drop(&mut self.current) }
+        });
+        if let Err(payload) = catch_unwind(current) {
+            panicked.get_or_insert(payload);
+        }
+        for (value, _) in retired {
+            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(value))) {
+                panicked.get_or_insert(payload);
+            }
+        }
+        if let Some(payload) = panicked {
+            resume_unwind(payload);
+        }
     }
 }
