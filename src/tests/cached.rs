@@ -7,7 +7,19 @@ use crate::Collector;
 /// Cached readers on threads against a fast publisher: no freed value is ever
 /// read, no reader thread frees, and every value is dropped exactly once.
 #[test]
+#[cfg_attr(miri, ignore = "threaded stress test; miri runs the small one below")]
 fn cached_readers_against_a_fast_publisher() {
+    cached_readers_against_a_publisher(20_000);
+}
+
+/// The same, small enough for miri, whose weak-memory emulation checks the
+/// cached fast path beside the loom models.
+#[test]
+fn cached_readers_against_a_publisher_small() {
+    cached_readers_against_a_publisher(40);
+}
+
+fn cached_readers_against_a_publisher(publishes: usize) {
     const POISON: usize = usize::MAX;
     struct Gen {
         v: Vec<usize>,
@@ -64,7 +76,7 @@ fn cached_readers_against_a_fast_publisher() {
             })
         })
         .collect();
-    for g in 1..=20_000 {
+    for g in 1..=publishes {
         cell.publish(Arc::new(make(g)));
         if g % 50 == 0 {
             std::thread::yield_now();
@@ -77,7 +89,7 @@ fn cached_readers_against_a_fast_publisher() {
     let sites = sites.lock().unwrap();
     let mut ids: Vec<_> = sites.iter().map(|&(g, _)| g).collect();
     ids.sort_unstable();
-    assert_eq!(ids, (0..=20_000).collect::<Vec<_>>());
+    assert_eq!(ids, (0..=publishes).collect::<Vec<_>>());
     assert!(sites.iter().all(|(_, t)| !res.iter().any(|r| r.0 == *t)));
 }
 
