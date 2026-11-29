@@ -77,6 +77,38 @@ fn two_panicking_destructors_in_one_publish_do_not_abort() {
     assert!(a.lend().0.is_none(), "the cell still works");
 }
 
+/// The cell's own drop frees its current value and its retired ones the same
+/// way: a panic in the current value's destructor does not abort when a
+/// retired value's destructor panics too.
+#[test]
+fn a_cell_dropped_with_two_panicking_values_does_not_abort() {
+    struct Bomb(&'static str, Arc<std::sync::atomic::AtomicUsize>);
+    impl Drop for Bomb {
+        fn drop(&mut self) {
+            self.1.fetch_add(1, StdOrdering::SeqCst);
+            panic!("{}", self.0);
+        }
+    }
+
+    let dropped = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let cell = Publisher::from_arc(Arc::new(Bomb("retired", dropped.clone())));
+    let mut reader = cell.reader();
+    let held = reader.lend();
+    cell.publish(Arc::new(Bomb("current", dropped.clone())));
+    drop(held);
+    drop(reader);
+    assert_eq!(cell.retired_len(), 1);
+
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(cell)));
+    let payload = result.expect_err("the destructors panicked");
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("current"),
+        "the current value is freed first"
+    );
+    assert_eq!(dropped.load(StdOrdering::SeqCst), 2, "both were dropped");
+}
+
 /// The publisher's buffers are reused: a publish that frees a value leaves
 /// the emptied buffer for the next, so a steady stream of publishes stops
 /// allocating one per publish.
