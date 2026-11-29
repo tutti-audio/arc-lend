@@ -216,11 +216,11 @@
 //! [`reclaim`](crate::Publisher::reclaim) or
 //! [`Collector::tick`](crate::Collector::tick)) still frees the others,
 //! then panics with the first panic. The new value is already published, and
-//! the cell stays usable. That happens however many values are freed at
+//! the cell stays usable. The cell's own drop, by its last handle, does the
+//! same with what it holds. That happens however many values are freed at
 //! once, and how many that is depends on reader timing, so the cell does not
-//! choose between stopping and carrying on for you. (The cell's own drop is
-//! the exception: it frees what is left as a `Vec` would, so two panicking
-//! values there abort.) Your panic strategy and panic hook do:
+//! choose between stopping and carrying on for you. Your panic strategy and
+//! panic hook do:
 //!
 //! - **To carry on:** leave `panic = "unwind"`, and catch the panic where
 //!   the writer's loop can recover, with the readers still on the last
