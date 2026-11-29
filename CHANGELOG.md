@@ -7,6 +7,14 @@ release may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `Publisher::update`, `Publisher::publish_if_seq` and
+  `Publisher::current_with_seq`: building the next value from the current one
+  without losing a publish another clone of the `Publisher` made in between.
+  `publish_if_seq` publishes only if the value is still the given number;
+  `update` runs a closure outside the lock and retries until it wins.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added
