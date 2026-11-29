@@ -33,6 +33,18 @@ struct Reclaimer {
     thread: Option<JoinHandle<()>>,
 }
 
+/// One tick, and this reclaimer's policy for a destructor that panics: say
+/// so and carry on. The panic hook has already printed the panic itself;
+/// every cell was still reclaimed, and each value is freed once, so the next
+/// tick starts clean. A system that must stop instead builds with
+/// `panic = "abort"` (this then never runs), or aborts here.
+fn tick(collector: &mut Collector) {
+    let ticked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector.tick()));
+    if ticked.is_err() {
+        eprintln!("reclaimer: a destructor panicked during a tick; carrying on");
+    }
+}
+
 impl Reclaimer {
     fn spawn(every: Duration) -> std::io::Result<Self> {
         let (adds, requests) = mpsc::channel::<Add>();
@@ -43,20 +55,13 @@ impl Reclaimer {
                 loop {
                     match requests.recv_timeout(every) {
                         Ok(add) => add(&mut collector),
-                        Err(RecvTimeoutError::Timeout) => {
-                            // A panicking destructor is reported by the panic
-                            // hook; every cell was still reclaimed, and the
-                            // next tick carries on.
-                            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                                collector.tick()
-                            }));
-                        }
+                        Err(RecvTimeoutError::Timeout) => tick(&mut collector),
                         Err(RecvTimeoutError::Disconnected) => break,
                     }
                 }
                 // A last pass, so a `Reclaimer` dropped right after a quiet
                 // publish still frees what its loans have let go.
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| collector.tick()));
+                tick(&mut collector);
             })?;
         Ok(Self {
             adds: Some(adds),

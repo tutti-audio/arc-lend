@@ -205,10 +205,37 @@
 //!
 //! Old values are dropped inside [`publish`](crate::Publisher::publish) and
 //! [`reclaim`](crate::Publisher::reclaim), after the cell's lock is released. A
-//! slow destructor slows the writer; one that panics propagates out of the
-//! call and leaves the cell usable. The other place a value can be freed is
+//! slow destructor slows the writer. The other place a value can be freed is
 //! the cell's own drop (see [`Publisher`](crate::Publisher), "Dropping the
 //! cell").
+//!
+//! ## A panicking destructor: the cell surfaces it, you decide
+//!
+//! If an old value's destructor panics, the call that freed it
+//! ([`publish`](crate::Publisher::publish),
+//! [`reclaim`](crate::Publisher::reclaim) or
+//! [`Collector::tick`](crate::Collector::tick)) still frees the others,
+//! then panics with the first panic. The new value is already published, and
+//! the cell stays usable. That happens however many values are freed at
+//! once, and how many that is depends on reader timing, so the cell does not
+//! choose between stopping and carrying on for you. (The cell's own drop is
+//! the exception: it frees what is left as a `Vec` would, so two panicking
+//! values there abort.) Your panic strategy and
+//! panic hook do:
+//!
+//! - **To keep going**, as audio usually wants (the readers keep the last
+//!   value, and a crash would be worse than unresponsive controls): leave
+//!   `panic = "unwind"`, catch the panic at the top of the control loop, log
+//!   it, and carry on.
+//! - **To stop**, as a trading system whose control side is risk control
+//!   wants (readers must not go on acting on limits nobody maintains any
+//!   more): build with `panic = "abort"`, or install a panic hook that trips
+//!   your kill switch. Then the first panic stops everything.
+//!
+//! Either way, a control side that dies leaves readers on its last value
+//! without telling them. If that matters, have it publish on a heartbeat and
+//! let readers watch [`Loan::seq`](crate::Loan::seq): a number that stops
+//! moving means nothing is publishing.
 //!
 //! ## What a reader cannot do
 //!

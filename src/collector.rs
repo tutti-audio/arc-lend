@@ -113,8 +113,10 @@ impl Collector {
     ///
     /// If an old value's destructor panics. Every cell is still reclaimed
     /// first, so a cell whose values always panic does not hold up the
-    /// others; then the first panic reaches the caller, and the rest are
-    /// dropped. The counts of a cell that panicked are lost for this tick.
+    /// others; then the first panic reaches the caller. Any later ones are
+    /// reported only by the panic hook, and the counts this tick would have
+    /// returned are lost. What to do about it is yours to choose (see
+    /// [`docs::guide`](crate::docs::guide), "A panicking destructor").
     pub fn tick(&mut self) -> Kept {
         let mut kept = Kept::default();
         let mut panicked = None;
