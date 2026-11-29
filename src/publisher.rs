@@ -4,6 +4,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::sync::Arc;
 
+use crate::kept::Kept;
 use crate::reader::Reader;
 use crate::shared::Shared;
 
@@ -159,7 +160,8 @@ impl<T> Publisher<T> {
             let old = self.cell.current.swap(value, control.seq);
             control.retired.push((old, old_seq));
 
-            control.scan(&mut freeable);
+            // What is kept, and why, is reported by `reclaim_kept` only.
+            let _ = control.scan(&mut freeable);
             freeable
         };
         self.free(freeable);
@@ -209,8 +211,9 @@ impl<T> Publisher<T> {
     /// Returns how many old values are still kept afterwards, because a
     /// reader holds one or might be about to read it. Call it from a periodic
     /// task on the writer's side, to get memory back when there is nothing
-    /// new to publish. Like [`publish`](Self::publish), it never waits on a
-    /// reader.
+    /// new to publish, or add the cell to a [`Collector`](crate::Collector)
+    /// that one such task ticks for all its cells. Like
+    /// [`publish`](Self::publish), it never waits on a reader.
     ///
     /// When nothing is waiting it is only a lock and a length check, so it
     /// can be called every tick, for every cell.
@@ -219,21 +222,49 @@ impl<T> Publisher<T> {
     ///
     /// If an old value's destructor panics, as for [`publish`](Self::publish).
     pub fn reclaim(&self) -> usize {
-        let (freeable, pinned) = {
+        self.reclaim_kept().total()
+    }
+
+    /// Frees old values no reader is still using, as
+    /// [`reclaim`](Self::reclaim), and reports why each one it could not free
+    /// is kept ([`Kept`]).
+    ///
+    /// For telling a loan kept too long from a reader paused mid-read, when
+    /// [`retired_len`](Self::retired_len) stays high. It costs what
+    /// `reclaim` costs: the reasons are found by the same scan.
+    ///
+    /// ```
+    /// use arc_lend::Publisher;
+    ///
+    /// let publisher = Publisher::new(0u32);
+    /// let mut reader = publisher.reader();
+    /// let loan = reader.lend();
+    /// publisher.publish(1); // the loan keeps 0
+    /// let kept = publisher.reclaim_kept(); // and is still alive at this scan
+    /// assert_eq!((kept.on_loan(), kept.on_loan_since_last_scan()), (1, 1));
+    /// drop(loan);
+    /// assert!(publisher.reclaim_kept().is_empty());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If an old value's destructor panics, as for [`publish`](Self::publish).
+    pub fn reclaim_kept(&self) -> Kept {
+        let (freeable, kept) = {
             let mut control = self.cell.lock();
             let control = &mut *control;
             // Nothing to free, and skipping the scan keeps exactly what
             // scanning would (`docs::design`, §4.4).
             if control.retired.is_empty() {
-                return 0;
+                return Kept::default();
             }
             let mut freeable = std::mem::take(&mut control.spare);
             freeable.reserve(control.retired.len());
-            control.scan(&mut freeable);
-            (freeable, control.retired.len())
+            let kept = control.scan(&mut freeable);
+            (freeable, kept)
         };
         self.free(freeable);
-        pinned
+        kept
     }
 
     /// Drops `freeable` outside the lock, then keeps its buffer for the next
