@@ -185,3 +185,51 @@ fn reclaim_frees_without_publishing_and_reports_what_is_pinned() {
     assert_eq!(cell.reclaim(), 0);
     assert_eq!(freed(&sites), vec![0, 1]);
 }
+
+/// A cached lend's value stays announced after its loan drops, so it is kept
+/// by a publish, and released by the next lend that finds a new value, by a
+/// plain lend, or by the reader's drop.
+#[test]
+fn a_cached_loan_pins_its_value_until_the_reader_moves_on() {
+    let (sites, make) = sites();
+    let cell = Publisher::from_arc(make(0));
+    let mut reader = cell.reader();
+
+    assert_eq!(reader.lend_cached().id, 0);
+    assert_eq!(reader.lend_cached().id, 0, "unchanged: the fast path");
+    cell.publish(make(1));
+    assert_eq!(cell.retired_len(), 1, "0 is still announced");
+    assert!(freed(&sites).is_empty());
+
+    assert_eq!(reader.lend_cached().id, 1, "a new value: the full protocol");
+    assert_eq!(cell.reclaim(), 0);
+    assert_eq!(freed(&sites), [0]);
+
+    cell.publish(make(2));
+    assert_eq!(cell.retired_len(), 1, "1 is announced");
+    drop(reader.lend()); // a plain lend clears the slot when its loan drops
+    assert_eq!(cell.reclaim(), 0);
+
+    assert_eq!(reader.lend_cached().id, 2);
+    cell.publish(make(3));
+    drop(reader);
+    assert_eq!(cell.reclaim(), 0, "the reader's drop released 2");
+    assert_eq!(freed(&sites), [0, 1, 2]);
+}
+
+/// The cached fast path reports the publish number like a lend does: never
+/// newer than the value.
+#[test]
+fn a_cached_lend_reports_the_number() {
+    let cell = Publisher::new(0u32);
+    let mut reader = cell.reader();
+    for n in 0..5u32 {
+        let first = reader.lend_cached();
+        assert_eq!((*first, first.seq()), (n, u64::from(n)));
+        drop(first);
+        let again = reader.lend_cached();
+        assert_eq!((*again, again.seq()), (n, u64::from(n)));
+        drop(again);
+        cell.publish(n + 1);
+    }
+}

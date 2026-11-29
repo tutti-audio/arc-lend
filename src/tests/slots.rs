@@ -49,10 +49,10 @@ fn slots_are_reused_and_the_list_keeps_its_high_water_mark() {
 }
 
 /// A loan passed to `mem::forget` leaves its announcement in the slot, which
-/// pins that one value until the reader lends again or its slot is handed to
-/// a new reader. It never pins more.
+/// pins that one value until the reader lends again or drops. It never pins
+/// more.
 #[test]
-fn a_forgotten_loan_pins_one_value_until_its_slot_is_reused() {
+fn a_forgotten_loan_pins_one_value_until_its_reader_lends_or_drops() {
     let (sites, make) = sites();
     let cell = Publisher::from_arc(make(0));
 
@@ -68,17 +68,18 @@ fn a_forgotten_loan_pins_one_value_until_its_slot_is_reused() {
     assert_eq!(reader.lend().id, 10);
     assert_eq!(cell.reclaim(), 0);
 
-    // Forgotten again, then the reader is dropped and its slot reused.
+    // Forgotten again, then the reader is dropped: its drop clears the slot,
+    // so the value goes without waiting for the slot to be reused.
     std::mem::forget(reader.lend());
     cell.publish(make(11));
-    drop(reader);
     assert_eq!(cell.reclaim(), 1, "the slot still announces 10");
-    // Registering as many readers as there are slots hands every slot on,
-    // that one included.
+    drop(reader);
+    assert_eq!(cell.reclaim(), 0, "dropping the reader released it");
+    // A new reader on that slot starts from a free slot.
     let slots = cell.slot_count();
     let _next: Vec<_> = (0..slots).map(|_| cell.reader()).collect();
     assert_eq!(cell.slot_count(), slots);
-    assert_eq!(cell.reclaim(), 0, "a new reader starts from a free slot");
+    assert_eq!(cell.reclaim(), 0);
 }
 
 /// A slot is one padded unit, a cache line or two, so a cell with one reader

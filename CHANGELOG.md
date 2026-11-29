@@ -7,6 +7,20 @@ release may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `Reader::lend_cached`: a lend whose value stays announced after the loan
+  drops, so the next cached lend of an unchanged value is two loads and a
+  compare, with no claim and no fence (about 0.35 ns against 4.1 ns for a
+  lend, uncontended). Like any cache, an idle reader keeps its last value
+  alive; `Reader::release` lets go of it.
+
+### Changed
+
+- Dropping a `Reader` clears its slot, so a value it still announces (a
+  cached lend's, or a `mem::forget`ed loan's) is released with the reader,
+  not when the slot is next registered.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added

@@ -27,7 +27,9 @@ impl Kept {
         self.total() == 0
     }
 
-    /// Old values some reader's [`Loan`](crate::Loan) still announces.
+    /// Old values some reader's slot still announces: a live
+    /// [`Loan`](crate::Loan), or the value a
+    /// [`lend_cached`](crate::Reader::lend_cached) left announced.
     ///
     /// A value both announced and possibly about to be loaded by a reader
     /// paused mid-lend counts here, not in [`mid_lend`](Self::mid_lend).
@@ -46,8 +48,10 @@ impl Kept {
     ///
     /// Two cases it does not tell apart:
     ///
-    /// - A loan that was [`mem::forget`](std::mem::forget)ed counts here for
-    ///   good, until a new reader registers on its slot.
+    /// - A loan that was [`mem::forget`](std::mem::forget)ed, and the value
+    ///   an idle [`lend_cached`](crate::Reader::lend_cached) reader left
+    ///   announced, count here until their reader next lends,
+    ///   [`release`](crate::Reader::release)s or drops.
     /// - Republishing an `Arc` that is still waiting as an old value (one
     ///   kept since it was last current) gives both the same address. A new
     ///   loan on the current one then makes the old entry count here too.
