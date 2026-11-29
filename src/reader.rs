@@ -1,6 +1,7 @@
 //! [`Reader`] and [`Loan`]: everything that runs on a reader's thread.
 //! A lend and its loan never free, allocate or wait. A reader's drop frees
-//! the cell only if it is the last handle to it.
+//! the cell only if it is the last handle to it, which it never is when a
+//! [`Collector`](crate::Collector) has adopted the cell.
 
 use std::cell::Cell;
 use std::marker::PhantomData;

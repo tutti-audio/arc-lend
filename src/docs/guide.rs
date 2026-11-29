@@ -137,6 +137,14 @@
 //! weakly, and forgets each once its last handle drops. With no writer-side
 //! tick at all, `examples/reclaimer.rs` runs one on a thread of its own.
 //!
+//! A collector can also take the one free that can land on a reader, the
+//! cell's own when a reader is its last handle: add the cell with
+//! [`adopt`](crate::Collector::adopt) instead, and the collector holds it
+//! strongly and frees it on the tick after every other handle is gone. Then
+//! publishers and readers may drop in any order, as long as the collector
+//! outlives the readers, keeps ticking, and is itself dropped where freeing
+//! is fine. A cell has one adopter at most.
+//!
 //! ## Decide your own policy for a backlog
 //!
 //! The cell never asserts, logs or panics when old values pile up. If you

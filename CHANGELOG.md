@@ -7,6 +7,14 @@ release may break the API.
 
 ## [Unreleased]
 
+### Added
+
+- `Collector::adopt`: the collector holds the cell strongly and frees it on
+  the tick after every other handle is gone, so a reader that drops last no
+  longer frees the cell on its own thread. A cell has one adopter at most.
+  `Collector` now frees what it holds one cell at a time when it drops, like
+  every other free.
+
 ## [0.2.3] - 2026-11-30
 
 ### Added

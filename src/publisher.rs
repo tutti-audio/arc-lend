@@ -41,7 +41,9 @@ use crate::shared::Shared;
 /// Each [`Reader`] holds a share of the cell, so whichever handle drops last
 /// frees the cell, with its current value and any old ones still waiting. If
 /// that is a reader, the free happens there. Keep a `Publisher` for as long
-/// as readers exist.
+/// as readers exist, or have a [`Collector`](crate::Collector)
+/// [`adopt`](crate::Collector::adopt) the cell: then its tick frees the
+/// cell, whichever handle drops last.
 ///
 /// What each operation costs is in [`docs::design`](crate::docs::design),
 /// §7.
