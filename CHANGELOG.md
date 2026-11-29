@@ -7,6 +7,13 @@ release may break the API.
 
 ## [Unreleased]
 
+### Fixed
+
+- Two old values whose destructors both panicked, freed by the same `publish`
+  or `reclaim`, aborted the process: the second panic ran while unwinding
+  from the first. Each is now dropped on its own, and the first panic reaches
+  the caller after the rest are freed, as the docs promise.
+
 ## [0.2.2] - 2026-11-29
 
 ### Changed

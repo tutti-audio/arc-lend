@@ -67,7 +67,10 @@ fn two_panicking_destructors_in_one_publish_do_not_abort() {
         cell.publish(bomb(None));
     }));
     let payload = result.expect_err("the destructors panicked");
-    assert_eq!(payload.downcast_ref::<String>().map(String::as_str), Some("first"));
+    assert_eq!(
+        payload.downcast_ref::<String>().map(String::as_str),
+        Some("first")
+    );
     assert_eq!(dropped.load(StdOrdering::SeqCst), 2, "both were dropped");
     assert_eq!(cell.retired_len(), 0);
     assert!(!cell.cell.control.is_poisoned());
