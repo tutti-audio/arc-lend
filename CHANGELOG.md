@@ -7,6 +7,8 @@ release may break the API.
 
 ## [Unreleased]
 
+## [0.2.4] - 2026-11-30
+
 ### Added
 
 - `Publisher::update`, `Publisher::publish_if_seq` and
@@ -139,7 +141,8 @@ reader that outlives every `Publisher` frees the cell where it drops.
 The first release, moved out of the
 [tutti](https://github.com/tutti-audio/tutti) repository with its history.
 
-[Unreleased]: https://github.com/tutti-audio/arc-lend/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/tutti-audio/arc-lend/compare/v0.2.4...HEAD
+[0.2.4]: https://github.com/tutti-audio/arc-lend/compare/v0.2.3...v0.2.4
 [0.2.3]: https://github.com/tutti-audio/arc-lend/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/tutti-audio/arc-lend/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/tutti-audio/arc-lend/compare/v0.2.0...v0.2.1
