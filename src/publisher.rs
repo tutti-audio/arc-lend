@@ -139,12 +139,105 @@ impl<T> Publisher<T> {
     /// the cell stays usable, holding the new value. If several panic, the
     /// first one reaches the caller and the others are dropped.
     pub fn publish(&self, value: impl Into<Arc<T>>) {
-        // Wrapping a `T` allocates, here, before the lock: if it panics,
-        // nothing has changed.
-        let value = value.into();
-        let freeable = {
+        // Unconditional, so it cannot be refused.
+        let _ = self.publish_inner(value.into(), None);
+    }
+
+    /// Publishes `value` only if the current value is still number `seq`
+    /// ([`seq`](Self::seq), [`current_with_seq`](Self::current_with_seq)),
+    /// and returns the new number. Otherwise nothing changes, and `value` is
+    /// handed back unpublished.
+    ///
+    /// For building the next value from the last when several clones of this
+    /// `Publisher` publish: a plain [`current`](Self::current) then
+    /// [`publish`](Self::publish) can overwrite a value another clone
+    /// published in between. [`update`](Self::update) retries for you.
+    ///
+    /// Any number of the cell's works: one a [`Loan::seq`](crate::Loan::seq)
+    /// reported, say, publishes only if nothing newer than what that reader
+    /// saw has been published. A refused value comes back as the same `Arc`,
+    /// so trying again costs no allocation.
+    ///
+    /// ```
+    /// use arc_lend::Publisher;
+    ///
+    /// let publisher = Publisher::new(1u32);
+    /// let (value, seq) = publisher.current_with_seq();
+    /// publisher.publish(10); // someone else got in first
+    /// assert!(publisher.publish_if_seq(seq, *value + 1).is_err());
+    /// assert_eq!(*publisher.current(), 10);
+    /// ```
+    ///
+    /// # Errors
+    ///
+    /// The value it was given, if the current value is no longer number
+    /// `seq`.
+    ///
+    /// # Panics
+    ///
+    /// If an old value's destructor panics, as for [`publish`](Self::publish).
+    pub fn publish_if_seq(&self, seq: u64, value: impl Into<Arc<T>>) -> Result<u64, Arc<T>> {
+        self.publish_inner(value.into(), Some(seq))
+    }
+
+    /// Replaces the value with `f(&current)`, as one step with respect to
+    /// every other clone of this `Publisher`: no publish in between is lost.
+    ///
+    /// Returns the new value's number. `f` runs outside the cell's lock, like
+    /// the destructors, so it may read this cell or any other. If another
+    /// publish lands while it runs, `f` runs again on the newer value:
+    ///
+    /// - **It may run many times**, so it should only compute, with no
+    ///   effects that must happen once. Each run's result is wrapped in a new
+    ///   `Arc`, so each retry allocates.
+    /// - **Keep it short.** A slow `f` against a publisher that publishes
+    ///   faster than `f` runs can keep losing: `update` makes progress only
+    ///   between other publishes.
+    /// - **It must not publish to this cell**, or `update` it: its own publish
+    ///   moves the number on, so the publish that follows always loses, and
+    ///   `update` never returns.
+    /// - **It holds the old value while it runs**, as
+    ///   [`current`](Self::current) does: if another publish retires it
+    ///   meanwhile, it is freed wherever its last `Arc` drops, here.
+    ///
+    /// ```
+    /// use arc_lend::Publisher;
+    ///
+    /// let gains = Publisher::new(vec![1.0f32; 4]);
+    /// let other = gains.clone(); // another control-side owner
+    /// gains.update(|g| { let mut g = g.clone(); g[0] = 0.5; g });
+    /// other.update(|g| { let mut g = g.clone(); g[1] = 0.25; g });
+    /// assert_eq!(*gains.current(), [0.5, 0.25, 1.0, 1.0]); // both kept
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// If `f` panics, nothing is published. If an old value's destructor
+    /// panics, as for [`publish`](Self::publish).
+    pub fn update(&self, mut f: impl FnMut(&T) -> T) -> u64 {
+        loop {
+            let (current, seq) = self.current_with_seq();
+            let next = Arc::new(f(&current));
+            // Our strong count on the old value goes before we publish, so the
+            // publish can free it if no reader holds it.
+            drop(current);
+            if let Ok(seq) = self.publish_if_seq(seq, next) {
+                return seq;
+            }
+        }
+    }
+
+    /// Swaps in `value` (if the current number is still `expected`, when
+    /// given), retires the old value, and frees what no reader holds.
+    fn publish_inner(&self, value: Arc<T>, expected: Option<u64>) -> Result<u64, Arc<T>> {
+        let (freeable, seq) = {
             let mut control = self.cell.lock();
             let control = &mut *control;
+            if expected.is_some_and(|seq| seq != control.seq) {
+                // Refused before anything changed or was allocated; `value`
+                // goes back to the caller, who holds the only strong count.
+                return Err(value);
+            }
 
             // The only allocations, before anything changes. If one panics,
             // nothing has; `value` is dropped on this thread by the unwind,
@@ -162,9 +255,10 @@ impl<T> Publisher<T> {
 
             // What is kept, and why, is reported by `reclaim_kept` only.
             let _ = control.scan(&mut freeable);
-            freeable
+            (freeable, control.seq)
         };
         self.free(freeable);
+        Ok(seq)
     }
 
     /// Returns the current value as an owning `Arc`.
@@ -204,6 +298,16 @@ impl<T> Publisher<T> {
     #[must_use]
     pub fn seq(&self) -> u64 {
         self.cell.lock().seq
+    }
+
+    /// Returns the current value and its publish number, read together
+    /// under the lock: the pair [`publish_if_seq`](Self::publish_if_seq) takes.
+    /// Calling [`current`](Self::current) and then [`seq`](Self::seq) can
+    /// pair a value with a later number.
+    #[must_use]
+    pub fn current_with_seq(&self) -> (Arc<T>, u64) {
+        let control = self.cell.lock();
+        (self.cell.current.to_arc(&control), control.seq)
     }
 
     /// Frees old values no reader is still using, without publishing.
