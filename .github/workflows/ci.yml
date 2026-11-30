@@ -102,13 +102,17 @@ jobs:
 
   # The loom models run the shipped protocol: under `--cfg loom` the cell's
   # atomics, fences and mutex are loom's. Clippy runs here too, because the
-  # flag changes what the lints see. `registering_and_dropping_readers` is
-  # bounded at four preemptions; at five it takes about six minutes, which is
-  # the run to make by hand for a change to the protocol itself.
+  # flag changes what the lints see. The two models that register readers
+  # while others lend (`registering_and_dropping_readers` and
+  # `a_cached_reader_drops_while_another_registers`) are bounded at four
+  # preemptions; at five the first takes about six minutes, which is the run
+  # to make by hand for a change to the protocol itself.
   loom:
     name: loom
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    # About 20 minutes with the cached-lend models (8 before them); the
+    # models share the runner's cores, so each one added slows the rest.
+    timeout-minutes: 45
     env:
       RUSTFLAGS: --cfg loom
     steps:
@@ -116,8 +120,8 @@ jobs:
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --locked -p arc-lend --all-targets -- -D warnings
-      - run: cargo test --locked -p arc-lend --release --test loom -- --skip registering_and_dropping_readers
-      - run: cargo test --locked -p arc-lend --release --test loom -- registering_and_dropping_readers --exact
+      - run: cargo test --locked -p arc-lend --release --test loom -- --skip registering_and_dropping_readers --skip a_cached_reader_drops_while_another_registers
+      - run: cargo test --locked -p arc-lend --release --test loom -- registering_and_dropping_readers a_cached_reader_drops_while_another_registers --exact
         env:
           LOOM_MAX_PREEMPTIONS: 4
 

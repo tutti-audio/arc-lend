@@ -67,6 +67,14 @@ fn the_reader_side_neither_allocates_nor_frees() {
     assert_eq!(fresh_seq, 1, "one publish");
     // The emptied `Vec`'s buffer is the test's, not the cell's: freed here.
     drop(held);
+    // A cached lend, on both paths: the full protocol, then the fast one.
+    let mut cached = cell.reader();
+    assert_no_alloc::assert_no_alloc(|| {
+        let first = cached.lend_cached().len();
+        let again = cached.lend_cached().len();
+        assert_eq!(first, again);
+    });
+    drop(cached);
     assert_no_alloc::assert_no_alloc(|| {
         // Dropping a reader drops its share of the cell, which is not the
         // last (`cell` is), so this is one store and a decrement each.

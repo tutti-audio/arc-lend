@@ -72,6 +72,11 @@ Where it does less well:
   the old value is dropped on the reader (safe only behind the writer's
   graveyard), and each idle cache keeps its last value alive until it
   reads again.
+  `Reader::lend_cached`, added after this run, is arc-lend's counterpart: a
+  cached lend of an unchanged value is two loads and a compare, with no
+  claim and no fence, and an idle reader keeps its last value announced in
+  the same way. It is not in the recorded run; `benches/lend.rs` compares
+  it with `Cache` uncontended.
 - **One or two readers under a flat-out writer.** The reader median is
   60 ns, against 30 ns for arc-swap best and haphazard and 20 ns for
   arc-swap cache (section 2.4). arc-lend's writer makes ten times as many

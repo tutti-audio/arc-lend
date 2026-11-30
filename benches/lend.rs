@@ -33,8 +33,17 @@ fn uncontended(c: &mut Criterion) {
             black_box(loan[3].wrapping_add(loan.seq()))
         })
     });
+    // A cached lend of a value that does not change: after the first, two
+    // loads and a compare, no claim and no fence.
+    let mut cached = cell.reader();
+    g.bench_function("arc_lend_cached", |b| {
+        b.iter(|| black_box(cached.lend_cached()[3]))
+    });
     let swap = ArcSwap::from_pointee([7u64; 8]);
     g.bench_function("arc_swap_load", |b| b.iter(|| black_box(swap.load()[3])));
+    let cache_src = Arc::new(ArcSwap::from_pointee([7u64; 8]));
+    let mut cache = arc_swap::Cache::new(Arc::clone(&cache_src));
+    g.bench_function("arc_swap_cache", |b| b.iter(|| black_box(cache.load()[3])));
     g.finish();
 }
 

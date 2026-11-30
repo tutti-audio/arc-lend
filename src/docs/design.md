@@ -90,11 +90,12 @@ mutex; no reader does.
 ### 3.1. A slot's life
 
 Each lend takes its reader's slot once around `FREE` → claim →
-announcement → `FREE`.
+announcement → `FREE`. A cached lend (§4.2.1) leaves the announcement in
+place instead of returning to `FREE`, and the next one may reuse it.
 
 | Word | Written by | Means | A scan that reads it |
 |---|---|---|---|
-| `FREE` (0) | the loan's drop (`Release`), or registration | no loan | pins nothing |
+| `FREE` (0) | the loan's drop, `Reader::release` or the reader's drop (`Release`), or registration | no loan | pins nothing |
 | claim: `(generation << 1) \| 1`, odd | the reader, starting a lend (`Release`) | mid-lend: what it will load is not known yet | pins every retired value from the claim's floor on |
 | announcement: the value's address, even and nonzero | the reader, once it has loaded (`Relaxed`) | holds that value | pins that one value |
 
@@ -163,6 +164,43 @@ the reader sees the value fully built. The load of `published_seq` before it
 is what `Loan::seq` reports (§5.2). We made the announcement `Relaxed`
 because the publisher only compares the address, and the fence before it
 already orders the reader's earlier accesses (§5, case (b)).
+
+### 4.2.1. A cached lend
+
+```text
+fn lend_cached(&mut self) -> Loan {
+    let seq = published_seq.load(Acquire);
+    let value = current.load(Acquire);
+    if self.slot.word.load(Relaxed) == announcement(value) {
+        return Loan { slot: &self.slot, value, seq, release: false };
+    }
+    lend() but with release: false // the full protocol
+}
+
+fn drop(loan: &mut Loan) {
+    if loan.release { loan.slot.word.store(FREE, Release); }
+}
+```
+
+A cached loan's drop leaves the slot announcing its value. The next cached
+lend loads the pointer, and if its own slot already announces that very
+value it takes the loan with no claim and no fence: two loads and a
+compare, against three stores and a fence.
+
+It needs no claim because it loads nothing new through the slot. The slot
+has announced `value` without a break since the full lend that loaded it,
+and a scan frees nothing it finds announced (§5, case (a) applies to that
+earlier lend, and nothing has cleared the word since). Only the owner
+writes its slot, so its `Relaxed` load reads its own last store. An address
+cannot be reused while it is announced, so a match is the same value, not a
+new one at an old address. A mismatch, or a slot that holds `FREE` or a
+claim (odd, so never equal), falls back to the full protocol, which
+overwrites the old announcement. The publish number is loaded before the
+pointer, as in a lend, so §5.2 holds unchanged.
+
+Reads made through a cached loan are ordered before any free of its value
+by whichever `Release` store next changes the slot: a claim, a plain
+loan's drop, `Reader::release`, or the reader's drop.
 
 ### 4.3. A publish
 
@@ -400,7 +438,9 @@ uses, stays a `u64` under the mutex.
 ## 6. What a reader can pin
 
 An announcement pins one value, so loans held across iterations pin at
-most one value per registered reader. A claim pins every value retired
+most one value per registered reader. A reader that lends with
+`lend_cached` pins its last value between lends too, the way any cache
+does, until it next lends, releases or drops; still one value per reader. A claim pins every value retired
 from its floor on. For a reader that announces promptly, that is the one
 or two values current around its lend.
 

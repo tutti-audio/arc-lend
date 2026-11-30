@@ -18,8 +18,10 @@ use crate::sync::{Ordering, fence};
 ///
 /// Made by [`Publisher::reader`](crate::Publisher::reader) on the writer's side, then moved to the
 /// thread that reads. Borrow the value with [`lend`](Self::lend), once per
-/// iteration. `lend` is all a reader can do: it holds no [`Publisher`](crate::Publisher), and
-/// has no way to reach one.
+/// iteration, or with [`lend_cached`](Self::lend_cached) for a value that
+/// rarely changes. Lending (and [`release`](Self::release)) is all a reader
+/// can do: it holds no [`Publisher`](crate::Publisher), and has no way to
+/// reach one.
 ///
 /// - **`Send`, not `Sync`.** It lends through `&mut self`, so it has at most
 ///   one live [`Loan`]. Code that reads one cell at two levels of nesting
@@ -109,7 +111,9 @@ impl<T> Reader<T> {
     /// doing, so it is safe on a thread with a deadline.
     ///
     /// Hold the loan for one iteration of your loop. A loan kept longer keeps
-    /// its value alive until the next publish or reclaim after it drops.
+    /// its value alive until the next publish or reclaim after it drops. For
+    /// a value that rarely changes, [`lend_cached`](Self::lend_cached) is
+    /// cheaper, at the price of keeping the value announced between lends.
     ///
     /// A reader has one live loan at a time; a second lend while the first
     /// loan is alive does not compile:
@@ -134,6 +138,79 @@ impl<T> Reader<T> {
     #[inline]
     #[must_use = "a loan dropped at once reads nothing; bind it for the iteration"]
     pub fn lend(&mut self) -> Loan<'_, T> {
+        let (value, seq) = self.acquire();
+        Loan {
+            slot: self.slot(),
+            value,
+            seq,
+            release: true,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// Borrows the current value like [`lend`](Self::lend), but leaves it
+    /// announced when the loan drops, so the next `lend_cached` that finds
+    /// the value unchanged skips the claim and the fence: one load of the
+    /// publish number and one of the pointer, against the claim, fence and
+    /// stores of a lend. Wait-free, allocation-free and free-free, like
+    /// `lend`; when the value has changed, it is a `lend`.
+    ///
+    /// The price is what a cache costs: the value stays announced after the
+    /// loan drops, so the writer cannot free it, and an idle reader pins one
+    /// old value until it next lends (either way) or
+    /// [`release`](Self::release)s, or drops. A pinned value counts as on
+    /// loan in [`Kept`](crate::Kept), as a loan held all along would. Use it
+    /// for a value that rarely changes and is read often.
+    ///
+    /// ```
+    /// use arc_lend::Publisher;
+    ///
+    /// let publisher = Publisher::new(1u32);
+    /// let mut reader = publisher.reader();
+    /// assert_eq!(*reader.lend_cached(), 1); // the full protocol, once
+    /// assert_eq!(*reader.lend_cached(), 1); // unchanged: two loads
+    /// publisher.publish(2);
+    /// assert_eq!(publisher.retired_len(), 1); // 1 is still announced
+    /// assert_eq!(*reader.lend_cached(), 2); // changed: the full protocol
+    /// assert_eq!(publisher.reclaim(), 0);
+    /// ```
+    #[inline]
+    #[must_use = "a loan dropped at once reads nothing; bind it for the iteration"]
+    pub fn lend_cached(&mut self) -> Loan<'_, T> {
+        // The publish number before the pointer, as in `acquire`, so the
+        // number is the value's or an earlier one (`docs::design`, §5.2).
+        let seq = self.cell.current.load_seq();
+        let value = self.cell.current.load();
+        // Only this reader writes its slot, so `Relaxed` reads its own last
+        // store. If that store announced `value`, the slot has announced it
+        // ever since the lend that loaded it (the full protocol), and a scan
+        // frees nothing announced: it is alive, and it is current. Nothing
+        // new is loaded through the slot, so no claim is needed. An address
+        // cannot be reused while announced, so equal means the same value.
+        if self.slot().word.load(Ordering::Relaxed) == Word::announcement(value) {
+            return Loan {
+                slot: self.slot(),
+                value,
+                seq,
+                release: false,
+                _not_send: PhantomData,
+            };
+        }
+        let (value, seq) = self.acquire();
+        Loan {
+            slot: self.slot(),
+            value,
+            seq,
+            release: false,
+            _not_send: PhantomData,
+        }
+    }
+
+    /// The lend protocol: claim, fence, load, announce. Returns the value
+    /// loaded and the publish number loaded before it; the slot announces
+    /// the value on return.
+    #[inline]
+    fn acquire(&mut self) -> (NonNull<T>, u64) {
         let claim = self.next_claim();
         let slot = self.slot();
 
@@ -164,22 +241,45 @@ impl<T> Reader<T> {
         slot.word
             .store(Word::announcement(value), Ordering::Relaxed);
 
-        Loan {
-            slot,
-            value,
-            seq,
-            _not_send: PhantomData,
-        }
+        (value, seq)
+    }
+}
+
+impl<T> Reader<T> {
+    /// Stops announcing the value the last [`lend_cached`](Self::lend_cached)
+    /// left announced, so the writer can free it once it is replaced: for a
+    /// reader about to go idle. One store; a no-op after a plain
+    /// [`lend`](Self::lend), whose loan already did it.
+    ///
+    /// ```
+    /// use arc_lend::Publisher;
+    ///
+    /// let publisher = Publisher::new(1u32);
+    /// let mut reader = publisher.reader();
+    /// let _ = *reader.lend_cached();
+    /// publisher.publish(2);
+    /// assert_eq!(publisher.reclaim(), 1); // 1 is still announced
+    /// reader.release();
+    /// assert_eq!(publisher.reclaim(), 0);
+    /// ```
+    #[inline]
+    pub fn release(&mut self) {
+        // `&mut self`: no loan is alive. `Release`, as a loan's drop: reads
+        // through the cached loans happen before a scan that sees it free.
+        self.slot().word.store(FREE, Ordering::Release);
     }
 }
 
 impl<T> Drop for Reader<T> {
     fn drop(&mut self) {
+        // No loan is alive (each borrows the reader mutably), so the slot
+        // holds `FREE`, the announcement a cached lend left, or that of a
+        // loan that was `mem::forget`ed. Clear it, so nothing stays pinned
+        // until the slot is next registered: `Release`, so this reader's
+        // reads through it happen before a scan that sees it free.
+        self.slot().word.store(FREE, Ordering::Release);
         // `Release`: this reader's last store to the slot happens before the
-        // registration that hands the slot on. No loan is alive (each
-        // borrows the reader mutably), so the slot holds `FREE`, or the
-        // announcement of a loan that was `mem::forget`ed, which the next
-        // registration clears.
+        // registration that hands the slot on.
         self.slot().owned.store(false, Ordering::Release);
     }
 }
@@ -190,11 +290,14 @@ impl<T> std::fmt::Debug for Reader<T> {
     }
 }
 
-/// A borrow of a [`Publisher`](crate::Publisher)'s value, returned by [`Reader::lend`].
+/// A borrow of a [`Publisher`](crate::Publisher)'s value, returned by [`Reader::lend`]
+/// and [`Reader::lend_cached`].
 ///
 /// Dereferences to the value. Dropping it marks the reader as done and does
-/// nothing else, so it can never free the value. There is deliberately no way
-/// to turn it into an owning `Arc`.
+/// nothing else, so it can never free the value; a loan from
+/// [`Reader::lend_cached`] leaves the value announced instead, for the next
+/// cached lend. There is deliberately no way to turn it into an owning
+/// `Arc`.
 ///
 /// It is not `Send`, and it borrows its reader mutably: it stays on the
 /// thread that took it, cannot outlive its reader, and its reader cannot lend
@@ -208,7 +311,7 @@ impl<T> std::fmt::Debug for Reader<T> {
 ///     s.spawn(move || *loan); // `Loan` is not `Send`
 /// });
 /// ```
-#[must_use = "the loan pins its value only while held"]
+#[must_use = "a loan dropped at once reads nothing; bind it for the iteration"]
 pub struct Loan<'a, T> {
     /// Slot of the reader that lent, which announces `value`.
     slot: &'a Slot,
@@ -217,6 +320,9 @@ pub struct Loan<'a, T> {
     value: NonNull<T>,
     /// The publish number loaded just before `value`.
     seq: u64,
+    /// Whether dropping the loan clears the slot: false for a cached loan,
+    /// whose announcement outlives it.
+    release: bool,
     /// `*const ()` is neither `Send` nor `Sync`, which is what pins the loan
     /// to the thread that took it. (`NonNull` alone would do the same; this
     /// says so on purpose rather than by accident of representation.)
@@ -326,8 +432,11 @@ impl<T> Drop for Loan<'_, T> {
     fn drop(&mut self) {
         // `Release`: every read this thread made through the loan
         // happens-before a publisher's `Acquire` of the cleared slot, and
-        // therefore before the free. Nothing here can run a destructor.
-        self.slot.word.store(FREE, Ordering::Release);
+        // therefore before the free. Nothing here can run a destructor. A
+        // cached loan leaves its announcement for the next cached lend.
+        if self.release {
+            self.slot.word.store(FREE, Ordering::Release);
+        }
     }
 }
 

@@ -42,7 +42,8 @@
 //! Two properties are the unit tests', not this model's, because breaking either only makes
 //! the publisher keep *more*: a new claim pins only from the last scan
 //! (`a_new_claim_pins_only_from_the_last_scan`), and a forgotten loan pins one value until
-//! its slot is reused (`a_forgotten_loan_pins_one_value_until_its_slot_is_reused`).
+//! its reader lends again or drops
+//! (`a_forgotten_loan_pins_one_value_until_its_reader_lends_or_drops`).
 
 #![cfg(loom)]
 
@@ -139,7 +140,8 @@ impl Drop for Tracked {
 
 /// No preemption bound of its own: exhaustive unless `LOOM_MAX_PREEMPTIONS`
 /// is set. CI runs every model unbounded but
-/// `registering_and_dropping_readers`, which it bounds at 4. At 5 it takes about
+/// `registering_and_dropping_readers` and
+/// `a_cached_reader_drops_while_another_registers`, which it bounds at 4. At 5 it takes about
 /// six minutes, the run to make by hand for a change to the protocol itself; at 6
 /// it did not finish in 25 minutes:
 ///
@@ -233,6 +235,57 @@ fn a_reader_lends_twice() {
 
         cell.publish(tracker.make(1));
         cell.publish(tracker.make(2));
+
+        let reader = reader.join().unwrap();
+        finish(cell, &tracker, &[reader]);
+    });
+}
+
+/// Two cached lends against two publishes: the second takes the fast path
+/// (no claim, no fence) when the value has not changed, and the full one when
+/// it has. Either way it must never read a value a scan freed, and the value
+/// the first left announced must stay alive for the fast path.
+#[test]
+fn a_reader_lends_cached_twice() {
+    model(|| {
+        let tracker = Tracker::new(3);
+        let cell = cell(&tracker);
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            r.lend_cached().check();
+            r.lend_cached().check();
+            drop(r);
+            thread::current().id()
+        });
+
+        cell.publish(tracker.make(1));
+        cell.publish(tracker.make(2));
+
+        let reader = reader.join().unwrap();
+        finish(cell, &tracker, &[reader]);
+    });
+}
+
+/// A cached lend, a plain lend, and a cached lend again, against a publish
+/// and a reclaim: the plain loan's drop clears the announcement the cached
+/// one left, so the last cached lend must not take the fast path on a value
+/// the reclaim may have freed.
+#[test]
+fn cached_and_plain_lends_mixed() {
+    model(|| {
+        let tracker = Tracker::new(2);
+        let cell = cell(&tracker);
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            r.lend_cached().check();
+            r.lend().check();
+            r.lend_cached().check();
+            drop(r);
+            thread::current().id()
+        });
+
+        cell.publish(tracker.make(1));
+        let _ = cell.reclaim();
 
         let reader = reader.join().unwrap();
         finish(cell, &tracker, &[reader]);
@@ -412,6 +465,161 @@ fn registering_and_dropping_readers() {
 
         let readers = [a.join().unwrap(), b.join().unwrap()];
         finish(cell, &tracker, &readers);
+    });
+}
+
+// The cached lend's own models. Each also does the free-safety checks of
+// the models above on every loan.
+
+/// A cached lend's number, on both its paths, against two publishes: never
+/// newer than the value, never going down, and the final cached lend reports
+/// the final pair (its fast path cannot hide the last change).
+#[test]
+fn cached_seq_is_never_newer_than_the_value() {
+    model(|| {
+        let tracker = Tracker::new(3);
+        let cell = cell(&tracker);
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            let mut last = (0, 0);
+            for _ in 0..2 {
+                let loan = r.lend_cached();
+                loan.check();
+                let (seq, id) = (loan.seq(), loan.id);
+                assert!(id as u64 >= seq, "cached seq {seq} newer than value {id}");
+                assert!(seq >= last.0 && id >= last.1, "went back");
+                last = (seq, id);
+            }
+            (r, last, thread::current().id())
+        });
+
+        cell.publish(tracker.make(1));
+        cell.publish(tracker.make(2));
+
+        let (mut r, last, reader) = reader.join().unwrap();
+        let loan = r.lend_cached();
+        loan.check();
+        assert_eq!((loan.seq(), loan.id), (2, 2), "the final cached lend");
+        assert!(loan.seq() >= last.0);
+        drop(loan);
+        drop(r);
+        finish(cell, &tracker, &[reader]);
+    });
+}
+
+/// A reader whose last lend was cached drops (clearing its slot) while
+/// another thread registers a reader, which may take that very slot, and
+/// lends cached on it; the publisher publishes and reclaims meanwhile. The
+/// new reader must not take the fast path on the old reader's announcement.
+#[test]
+fn a_cached_reader_drops_while_another_registers() {
+    model(|| {
+        let tracker = Tracker::new(2);
+        let cell = cell(&tracker);
+        let mut first = cell.reader();
+        let a = thread::spawn(move || {
+            first.lend_cached().check();
+            drop(first);
+            thread::current().id()
+        });
+        let b = {
+            let cell = cell.clone();
+            thread::spawn(move || {
+                let mut second = cell.reader();
+                second.lend_cached().check();
+                second.lend_cached().check();
+                drop(second);
+                thread::current().id()
+            })
+        };
+
+        cell.publish(tracker.make(1));
+        let _ = cell.reclaim();
+
+        let readers = [a.join().unwrap(), b.join().unwrap()];
+        finish(cell, &tracker, &readers);
+    });
+}
+
+/// A plain loan that was `mem::forget`ed leaves its announcement, and a
+/// cached lend may then take the fast path on it: still a value the scan
+/// keeps, against two publishes.
+#[test]
+fn a_cached_lend_after_a_forgotten_loan() {
+    model(|| {
+        let tracker = Tracker::new(3);
+        let cell = cell(&tracker);
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            std::mem::forget(r.lend());
+            r.lend_cached().check();
+            r.lend_cached().check();
+            drop(r);
+            thread::current().id()
+        });
+
+        cell.publish(tracker.make(1));
+        cell.publish(tracker.make(2));
+
+        let reader = reader.join().unwrap();
+        finish(cell, &tracker, &[reader]);
+    });
+}
+
+/// The value a cached reader announces is published again (the same `Arc`,
+/// so the same address) after another: the fast path may match it, and it
+/// must still be alive, and freed once, off the reader.
+#[test]
+fn a_cached_lend_of_a_republished_value() {
+    model(|| {
+        let tracker = Tracker::new(2);
+        let first = tracker.make(0);
+        let cell = Publisher::from_arc(first.clone());
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            r.lend_cached().check();
+            r.lend_cached().check();
+            drop(r);
+            thread::current().id()
+        });
+
+        cell.publish(tracker.make(1));
+        cell.publish(first);
+
+        let reader = reader.join().unwrap();
+        finish(cell, &tracker, &[reader]);
+    });
+}
+
+/// A cached reader left alive, announcing, while the publisher publishes
+/// and reclaims: the value it announces stays alive until the reader lets
+/// go, then is freed off the reader.
+#[test]
+fn a_cached_reader_keeps_its_value_through_a_reclaim() {
+    model(|| {
+        let tracker = Tracker::new(2);
+        let cell = cell(&tracker);
+        let mut r = cell.reader();
+        let reader = thread::spawn(move || {
+            let id = {
+                let loan = r.lend_cached();
+                loan.check();
+                loan.id
+            };
+            (r, id, thread::current().id())
+        });
+
+        cell.publish(tracker.make(1));
+        let _ = cell.reclaim();
+
+        let (r, id, reader) = reader.join().unwrap();
+        let _ = cell.reclaim();
+        assert!(
+            !tracker.freed[id].load(Ordering::SeqCst),
+            "value {id} freed while a cached reader announces it"
+        );
+        drop(r);
+        finish(cell, &tracker, &[reader]);
     });
 }
 

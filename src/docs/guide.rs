@@ -197,10 +197,34 @@
 //! A [`Loan`](crate::Loan) keeps its value alive. Held for one iteration, it
 //! delays one free by one publish at most. Kept longer, or passed to
 //! `mem::forget`, it keeps that one value alive until it drops (a forgotten
-//! one, until its reader's slot goes to a new reader). That is at most one
-//! value per reader, however many times the writer publishes. The types keep
-//! a loan on its thread and inside its reader's lifetime, but they cannot
-//! keep it inside one iteration: that part is up to you.
+//! one, until its reader next lends or drops). That is at most one value per
+//! reader, however many times the writer publishes. The types keep a loan on
+//! its thread and inside its reader's lifetime, but they cannot keep it
+//! inside one iteration: that part is up to you.
+//!
+//! ## A value that rarely changes: lend it cached
+//!
+//! [`lend_cached`](crate::Reader::lend_cached) is a lend whose value stays
+//! announced after the loan drops. While the value has not changed, the next
+//! cached lend is two loads and a compare, with no claim and no fence; when
+//! it has, it is a full lend. Like any cache, it keeps the last value alive
+//! between lends: an idle reader pins it until it lends again or drops, and
+//! [`release`](crate::Reader::release) lets go of it sooner. To the writer
+//! that value looks like a loan held all along, in
+//! [`retired_len`](crate::Publisher::retired_len) and
+//! [`Kept`](crate::Kept).
+//!
+//! ```
+//! use arc_lend::Publisher;
+//!
+//! let limit = Publisher::new(100u32);
+//! let mut reader = limit.reader();
+//! for _iteration in 0..3 {
+//!     let limit = *reader.lend_cached(); // the first lend is a full one
+//!     assert_eq!(limit, 100);
+//! }
+//! reader.release(); // going idle: let the writer free it once replaced
+//! ```
 //!
 //! ## A paused reader makes the writer hold on to old values
 //!
