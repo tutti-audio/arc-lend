@@ -84,3 +84,4 @@ mod reclaim;
 mod seq;
 mod slots;
 mod stress;
+mod update;

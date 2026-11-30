@@ -109,6 +109,19 @@
 //! assert_eq!(*gains.current(), [0.5, 0.5]);
 //! ```
 //!
+//! With one `Publisher` that is all it takes. With several clones of it, a
+//! publish another clone makes between the `current` and the `publish` is
+//! overwritten. [`update`](crate::Publisher::update) builds the next value
+//! and retries if anyone got in first:
+//!
+//! ```
+//! use arc_lend::Publisher;
+//!
+//! let gains = Publisher::new(vec![1.0f32, 1.0]);
+//! gains.update(|g| g.iter().map(|g| g * 0.5).collect());
+//! assert_eq!(*gains.current(), [0.5, 0.5]);
+//! ```
+//!
 //! ## Reclaim on a tick you already have
 //!
 //! An old value a reader was still using when it was replaced is freed by a
