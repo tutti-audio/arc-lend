@@ -34,7 +34,10 @@ use crate::shared::Shared;
 ///
 /// A clone is another handle on the same cell, for a value with several
 /// control-side owners. Publishers serialize on the cell's lock: the value
-/// is the latest publish of any of them.
+/// is the latest publish of any of them. So a value built from
+/// [`current`](Self::current) and then published can overwrite one another
+/// clone published in between; build it with [`update`](Self::update)
+/// instead, which retries.
 ///
 /// # Dropping the cell
 ///
@@ -267,7 +270,9 @@ impl<T> Publisher<T> {
     ///
     /// Useful for deriving the next value from the last, or for starting a
     /// copy of a structure that reads the cell, without keeping a copy of
-    /// the value beside it.
+    /// the value beside it. With several clones of this `Publisher`, derive
+    /// with [`update`](Self::update) instead: a value read here and then
+    /// published can overwrite another clone's publish in between.
     ///
     /// It takes the cell's lock, and the `Arc` frees the value wherever it is
     /// dropped last. A reader [`lend`](Reader::lend)s instead. Holding the

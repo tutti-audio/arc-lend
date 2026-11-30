@@ -472,8 +472,7 @@ aarch64, 64 elsewhere), kept at the high-water mark of readers rounded up
 to a power of two. On the publisher's side there are also the retired list
 and one claim record per slot.
 
-What these costs came to in practice, against `arc-swap`, `basedrop`,
-`left-right` and the locks, is in
+What these costs came to in practice, against other cells, is in
 [BENCHMARKS.md](https://github.com/tutti-audio/arc-lend/blob/main/BENCHMARKS.md).
 
 ## 8. Verification
@@ -506,119 +505,20 @@ infers the range from two consecutive scans. RCU and `left-right` keep the
 reader cheap by making the writer wait for readers to leave. We chose to
 make the writer keep memory instead.
 
-Below we compare the cells a Rust user would choose between. Each row is
-the crate's documented or source-visible behaviour, checked against the
-version named; the sources are cited under [Sources](#sources).
-"Waits" means the operation can loop on another thread's progress. The
-claims about where a value is freed, and whether the writer waits, are
-also checked by running each cell, in the repository's
-[`compare/tests/claims.rs`](https://github.com/tutti-audio/arc-lend/blob/main/compare/tests/claims.rs)
-and [`compare/tests/instruments.rs`](https://github.com/tutti-audio/arc-lend/blob/main/compare/tests/instruments.rs) (all but basedrop's spinning `replace`,
-which no test can hold a reader inside).
+### When another cell fits better
 
-| | Reader holds | Reader frees? | Reader allocates? | Reader waits? | Writer waits on readers? | A reader preempted mid-read pins | Readers |
-|---|---|---|---|---|---|---|---|
-| **arc-lend** | a borrow | never | never (registering may, on the control side) | no (wait-free) | never | what is retired while it is preempted, so as many values as the writer publishes meanwhile (§6) | one registered `Reader` each |
-| `arc-swap` 1.9.3 `load` | a `Guard`, which a store can promote to an owned `Arc` | yes, if its guard was promoted and is the last owner | on a thread's first load, if no free debt node exists (`debt/list.rs:169`) | lock-free; wait-free almost always | no | the value it loaded | any |
-| `arc-swap` 1.9.3 `Cache` | an owned `Arc`, kept until its next load | yes, the old cached `Arc` when a load replaces it, if it is the last owner | as `load`, on its first reload | no while unchanged (a pointer compare); as `load` on a change | no | the value it cached, until it next reads, even when idle | one `Cache` each |
-| `basedrop` 0.1.3 `SharedCell` | an owned `Shared<T>` | no: the last drop queues it for a `Collector` | no | no | yes: `replace` spins until no reader is mid-`get` | nothing (the writer spins instead) | any |
-| Firewheel 0.14 `ArcGc` | an owned `ArcGc<T>` | no: a registry keeps a count until `collect` | no | no | n/a: a pointer type, swapped by other means; registering takes a global mutex | the value it holds | any |
-| `left-right` 0.11.8 | a borrow (`ReadGuard`) | no | no (a `ReadHandle` allocates once, when made) | no | yes: `publish` waits for every reader to leave the old copy | nothing (the writer waits instead) | one handle per reader |
-| `crossbeam-epoch` 0.9.21 | a borrow, under a pinned `Guard` | yes: every 128th `pin()` collects the expired garbage, whoever retired it | on a thread's first `pin()`, which registers it | no | no | everything retired while it is pinned (the epoch cannot advance past it) | any |
-| `haphazard` 0.1.8 | a borrow, protected by its `HazardPointer` | no | no (acquiring a `HazardPointer` may, when no record is free) | lock-free: a load retries until the pointer is stable | no | the value it protects | one `HazardPointer` each |
-| `triple_buffer` 9.0.0 | a borrow of its own buffer | no | no | no | no | its own buffer | one |
-| `rtrb` 0.4.0 + a return ring | an owned value it popped | only if it does not send it back | no | no | no | the value it popped | one |
-| farbot `NonRealtimeMutatable` | a borrow | no | no | no | yes: the writer's CAS loops until the reader releases | nothing (the writer waits instead) | one |
-| `Mutex` / `RwLock` | a lock guard | it can, if it drops the last `Arc` it cloned | no | yes: it blocks | yes | nothing (the writer blocks instead) | any |
+arc-lend trades generality for one guarantee: a reader never frees. When
+that guarantee is not needed, a more general cell is the better choice.
 
-### When we would choose something else
+- **No thread has a deadline**, or readers may free: a general-purpose
+  swappable `Arc` (such as `arc-swap`) needs no registration and has a
+  larger API.
+- **A reader must own the value** past one iteration: an owning cell with
+  a collector thread.
+- **One reader, and a value cheap to overwrite in place**: a triple
+  buffer.
+- **A small value that fits in an atomic**, or one never read on a
+  deadline: a plain atomic, or a `Mutex`.
 
-- **`arc-swap`** is the better general-purpose cell. Its loads cost about
-  what a lend does (see
-  [the benchmark](https://github.com/tutti-audio/arc-lend/blob/main/BENCHMARKS.md)),
-  need no registration, and its writer's cost does not grow with the
-  readers. A reader preempted mid-load pins only the value it loaded,
-  where arc-lend's pins everything retired meanwhile: under a fast
-  publisher and frequent preemption, arc-swap holds less memory. It has a
-  far larger API (`rcu`, `compare_and_swap`, `Cache`, `Access`
-  projections) and years of use. Read through a `Cache` per reader, an
-  unchanged value is read with no fence, faster than a lend, and reads
-  nest without a slot limit; each change then costs every cache an owned
-  count on the one shared `Arc`, which the benchmark shows under a fast
-  writer. If the reader may free, or a
-  thread's first load may allocate, it is the right choice. It can also be
-  made safe for a deadline by discipline: prewarm each reader thread, and
-  have the writer keep retired `Arc`s until their count is one. arc-lend
-  makes that a property of the type instead of a protocol for its users.
-- **`triple_buffer`** is better for one reader and a `Clone` value that is
-  cheap to overwrite in place: no `Arc` per publish, and its reader is a
-  single swap.
-- **`left-right`** is better when the writer applies small operations to a
-  large structure (an oplog against two copies) and can afford to wait for
-  readers, or use `try_publish`.
-- **`basedrop`** and **Firewheel's `ArcGc`** are better when the deadline
-  thread must *own* values (store them, pass them on, drop them whenever),
-  and a collector thread is acceptable. arc-lend's readers cannot keep
-  anything past their loan.
-- **`crossbeam-epoch`** is better for lock-free data structures whose
-  readers can afford to run a destructor now and then: pinning is cheap,
-  and it reclaims whole structures, not one value. A deadline thread pays
-  for other threads' frees on its collecting pins.
-- **`haphazard`** is better when a reader must pin at most the one value
-  it reads, even while preempted, and can afford to retry its load.
-- **`rtrb`** with a return ring suits one reader that takes ownership of a
-  stream of values and sends each back to be freed.
-- **A seqlock** (crill's `seqlock_object`, P3825) suits a small
-  trivially-copyable value written often. Its readers copy, and may retry
-  against a concurrent write.
-- **A plain atomic** (or `Mutex`, off the deadline thread) for anything that
-  fits in one, or is never read on a deadline.
-
-### Sources
-
-The comparison was checked against these sources (line numbers at the
-version named):
-
-- `arc-swap` 1.9.3. A store pays every outstanding debt with an owned
-  count (`src/debt/mod.rs:81`, `pay_all`, called from
-  `src/strategy/hybrid.rs:205`); a promoted guard's drop then releases its
-  `Arc` on the reader (`src/strategy/hybrid.rs:105-125`, the
-  `ManuallyDrop::drop` at line 124). Its docs say the same
-  (`src/docs/performance.rs:55-60`). A thread without a debt node gets
-  one on its first load (`src/debt/list.rs:223-228`), allocating it if
-  none is free (`src/debt/list.rs:169`, `Box::leak(Box::<Node>::default())`).
-  Readers are lock-free and "most of the time" wait-free
-  (`src/docs/performance.rs:7-9`).
-- `basedrop` 0.1.3. `SharedCell::get` is a reader-count increment, a
-  clone and a decrement (`src/shared_cell.rs:61-74`); `replace` spins
-  until the count is zero (`src/shared_cell.rs:117`). `Shared::drop`
-  queues the last count to the collector rather than freeing
-  (`src/shared.rs:101-111`, `src/collector.rs:97-102`).
-- Firewheel 0.14 (`firewheel-core`, commit `34b35cad`). `ArcGc::new`
-  registers a strong count in a global `Mutex<Vec<_>>`
-  (`src/collector.rs:59`, `:75`, `:239`); `collect` drops entries whose
-  count is 1 (`src/collector.rs:93`); `ArcGc::drop` only flags
-  (`src/collector.rs:312-316`, `:79-85`).
-- `left-right` 0.11.8. `publish` waits in a spin/yield loop until every
-  reader has moved past the swap (`src/write.rs:249-300`); `try_publish`
-  returns instead (`src/write.rs:320-330`). Making a `ReadHandle`
-  allocates and locks the epoch list (`src/read.rs:87-91`); `enter` is
-  an increment (`src/read.rs:172`).
-- `crossbeam-epoch` 0.9.21. Every 128th `pin()` on a thread collects
-  (`src/internal.rs:450-453`), which runs expired deferred functions on
-  that thread; a thread's first `pin()` registers it
-  (`src/internal.rs:334`).
-- `haphazard` 0.1.8. `protect_ptr` loads, protects and re-loads until the
-  pointer is stable (`src/hazard.rs:116-149`); acquiring a hazard pointer
-  allocates a record when none is free (`src/domain.rs:554-560`); only a
-  retire (`src/domain.rs:643`) or `eager_reclaim` (`:619-622`) reclaims.
-- `triple_buffer` 9.0.0. Single-producer single-consumer
-  (`src/lib.rs:125`); `Output::read` takes `&mut self` (`src/lib.rs:432`).
-- `rtrb` 0.4.0. A single-producer single-consumer ring (`src/lib.rs:1`).
-- farbot (commit `d8f132c2`). The realtime side takes the pointer with an
-  `exchange(nullptr)` (`include/farbot/detail/RealtimeObject.tcc:44`), so
-  there is one realtime reader, and the writer's `compare_exchange_weak`
-  loops until it is given back (`RealtimeObject.tcc:69-72`).
-- crill (commit `895eaf2f`). `seqlock_object`'s readers "can block if
-  there is a concurrent write" (`include/crill/seqlock_object.h:21-23`).
-
+What arc-lend costs against other cells, measured, is in
+[BENCHMARKS.md](https://github.com/tutti-audio/arc-lend/blob/main/BENCHMARKS.md).

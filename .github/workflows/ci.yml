@@ -85,10 +85,12 @@ jobs:
   # gate and the doctests, then the unit tests again over 16 scheduling seeds.
   # The small concurrent-readers stress test reports a race on a freed value if
   # either `SeqCst` fence goes, on some seeds only.
+  # The many-seeds step runs the library tests once per seed, four at a
+  # time: four rounds of three to six minutes, depending on the runner.
   miri:
     name: miri
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
