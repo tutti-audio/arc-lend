@@ -75,6 +75,7 @@ impl<T> Publisher<T> {
     }
 }
 
+mod adopt;
 mod auto_traits;
 mod cached;
 mod claims;
@@ -84,3 +85,4 @@ mod reclaim;
 mod seq;
 mod slots;
 mod stress;
+mod update;

@@ -9,6 +9,16 @@ release may break the API.
 
 ### Added
 
+- `Publisher::update`, `Publisher::publish_if_seq` and
+  `Publisher::current_with_seq`: building the next value from the current one
+  without losing a publish another clone of the `Publisher` made in between.
+  `publish_if_seq` publishes only if the value is still the given number;
+  `update` runs a closure outside the lock and retries until it wins.
+- `Collector::adopt`: the collector holds the cell strongly and frees it on
+  the tick after every other handle is gone, so a reader that drops last no
+  longer frees the cell on its own thread. A cell has one adopter at most.
+  `Collector` now frees what it holds one cell at a time when it drops, like
+  every other free.
 - `Reader::lend_cached`: a lend whose value stays announced after the loan
   drops, so the next cached lend of an unchanged value is two loads and a
   compare, with no claim and no fence (about 0.35 ns against 4.1 ns for a

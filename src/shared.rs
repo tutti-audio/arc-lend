@@ -87,6 +87,11 @@ pub(crate) struct Shared<T> {
     /// Everything a reader never touches: old values, sequence numbers and
     /// the slot list. The mutex also serializes writers.
     pub(crate) control: Mutex<Control<T>>,
+    /// Whether a [`Collector`](crate::Collector) holds this cell strongly.
+    /// One may, at most: two would each see the other's handle and never
+    /// free it. Only collectors touch it, on the writer's side, so it is a
+    /// `std` atomic even under loom.
+    pub(crate) adopted: std::sync::atomic::AtomicBool,
 }
 
 impl<T> Shared<T> {
@@ -102,6 +107,7 @@ impl<T> Shared<T> {
                 slots: Slots::new(),
                 spare: Vec::new(),
             }),
+            adopted: std::sync::atomic::AtomicBool::new(false),
         }
     }
 

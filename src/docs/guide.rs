@@ -109,6 +109,19 @@
 //! assert_eq!(*gains.current(), [0.5, 0.5]);
 //! ```
 //!
+//! With one `Publisher` that is all it takes. With several clones of it, a
+//! publish another clone makes between the `current` and the `publish` is
+//! overwritten. [`update`](crate::Publisher::update) builds the next value
+//! and retries if anyone got in first:
+//!
+//! ```
+//! use arc_lend::Publisher;
+//!
+//! let gains = Publisher::new(vec![1.0f32, 1.0]);
+//! gains.update(|g| g.iter().map(|g| g * 0.5).collect());
+//! assert_eq!(*gains.current(), [0.5, 0.5]);
+//! ```
+//!
 //! ## Reclaim on a tick you already have
 //!
 //! An old value a reader was still using when it was replaced is freed by a
@@ -136,6 +149,14 @@
 //! so a cell that has gone quiet is not the one you forget. It holds cells
 //! weakly, and forgets each once its last handle drops. With no writer-side
 //! tick at all, `examples/reclaimer.rs` runs one on a thread of its own.
+//!
+//! A collector can also take the one free that can land on a reader, the
+//! cell's own when a reader is its last handle: add the cell with
+//! [`adopt`](crate::Collector::adopt) instead, and the collector holds it
+//! strongly and frees it on the tick after every other handle is gone. Then
+//! publishers and readers may drop in any order, as long as the collector
+//! outlives the readers, keeps ticking, and is itself dropped where freeing
+//! is fine. A cell has one adopter at most.
 //!
 //! ## Decide your own policy for a backlog
 //!
