@@ -519,6 +519,7 @@ which no test can hold a reader inside).
 | | Reader holds | Reader frees? | Reader allocates? | Reader waits? | Writer waits on readers? | A reader preempted mid-read pins | Readers |
 |---|---|---|---|---|---|---|---|
 | **arc-lend** | a borrow | never | never (registering may, on the control side) | no (wait-free) | never | what is retired while it is preempted, so as many values as the writer publishes meanwhile (§6) | one registered `Reader` each |
+| **arc-lend** `lend_cached` | a borrow | never | never | no (wait-free); no fence while unchanged (two loads and a compare) | never | as a `lend` mid-read; after it, the value it last lent, until it next lends or is released, even when idle | one registered `Reader` each |
 | `arc-swap` 1.9.3 `load` | a `Guard`, which a store can promote to an owned `Arc` | yes, if its guard was promoted and is the last owner | on a thread's first load, if no free debt node exists (`debt/list.rs:169`) | lock-free; wait-free almost always | no | the value it loaded | any |
 | `arc-swap` 1.9.3 `Cache` | an owned `Arc`, kept until its next load | yes, the old cached `Arc` when a load replaces it, if it is the last owner | as `load`, on its first reload | no while unchanged (a pointer compare); as `load` on a change | no | the value it cached, until it next reads, even when idle | one `Cache` each |
 | `basedrop` 0.1.3 `SharedCell` | an owned `Shared<T>` | no: the last drop queues it for a `Collector` | no | no | yes: `replace` spins until no reader is mid-`get` | nothing (the writer spins instead) | any |
@@ -540,13 +541,13 @@ which no test can hold a reader inside).
   readers. A reader preempted mid-load pins only the value it loaded,
   where arc-lend's pins everything retired meanwhile: under a fast
   publisher and frequent preemption, arc-swap holds less memory. It has a
-  far larger API (`rcu`, `compare_and_swap`, `Cache`, `Access`
-  projections) and years of use. Read through a `Cache` per reader, an
-  unchanged value is read with no fence, faster than a lend, and reads
-  nest without a slot limit; each change then costs every cache an owned
-  count on the one shared `Arc`, which the benchmark shows under a fast
-  writer. If the reader may free, or a
-  thread's first load may allocate, it is the right choice. It can also be
+  larger API (`Access` projections, `rcu` on any thread, where
+  arc-lend's `update` runs only on the control side) and years of use.
+  Read through a `Cache` per reader, an unchanged value is read with no
+  fence, as a `lend_cached` is, and reads nest without a slot limit; each
+  change then costs every cache an owned count on the one shared `Arc`,
+  which the benchmark shows under a fast writer. If the reader may free,
+  or a thread's first load may allocate, it is the right choice. It can also be
   made safe for a deadline by discipline: prewarm each reader thread, and
   have the writer keep retired `Arc`s until their count is one. arc-lend
   makes that a property of the type instead of a protocol for its users.
@@ -559,7 +560,9 @@ which no test can hold a reader inside).
 - **`basedrop`** and **Firewheel's `ArcGc`** are better when the deadline
   thread must *own* values (store them, pass them on, drop them whenever),
   and a collector thread is acceptable. arc-lend's readers cannot keep
-  anything past their loan.
+  anything past their loan. Both also free the cell itself on the
+  collector, whichever handle drops last; arc-lend does so only for a
+  cell a `Collector` has adopted.
 - **`crossbeam-epoch`** is better for lock-free data structures whose
   readers can afford to run a destructor now and then: pinning is cheap,
   and it reclaims whole structures, not one value. A deadline thread pays

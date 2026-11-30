@@ -85,11 +85,17 @@ reader_thread.join().unwrap();
 publisher.reclaim();
 ```
 
-The writer can also read the value back with [`current`], which is handy
-for deriving the next version from the last, and [`seq`] counts the
-versions published, so a reader can tell from [`Loan::seq`] whether what it
-holds is new. Several control-side owners can share one cell by cloning the
-`Publisher`.
+The writer can also read the value back with [`current`], and [`seq`]
+counts the versions published, so a reader can tell from [`Loan::seq`]
+whether what it holds is new. Several control-side owners can share one
+cell by cloning the `Publisher`; to derive the next version from the last,
+use [`update`], which retries rather than overwrite a version another owner
+published in between.
+
+A value that rarely changes can be read with [`lend_cached`] instead:
+while the value is unchanged, it skips the work a lend does to announce
+itself, at the price of keeping the last value alive between reads, as any
+cache does. With many cells, a [`Collector`] reclaims them all on one tick.
 
 ## Is it the right fit?
 
@@ -101,7 +107,11 @@ earns its keep when a stray free on the reading thread would actually hurt.
 
 It also asks a little of you: a loan should last one iteration, not be kept
 around, and a reader paused at an unlucky moment can make the writer hold on
-to old versions for longer. The [guide] goes through these.
+to old versions for longer. And whichever handle drops last frees the cell,
+so a reader dropped after every `Publisher` frees it on its own thread;
+keep a `Publisher` for as long as readers exist, or have a [`Collector`]
+[`adopt`] the cell, which then frees it on its tick. The [guide] goes
+through these.
 
 ## Further reading
 
@@ -134,6 +144,10 @@ Unless you explicitly state otherwise, any contribution intentionally submitted 
 [`seq`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Publisher.html#method.seq
 [`Loan::seq`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Loan.html#method.seq
 [`lend`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Reader.html#method.lend
+[`lend_cached`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Reader.html#method.lend_cached
+[`update`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Publisher.html#method.update
+[`Collector`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Collector.html
+[`adopt`]: https://docs.rs/arc-lend/latest/arc_lend/struct.Collector.html#method.adopt
 [guide]: https://docs.rs/arc-lend/latest/arc_lend/docs/guide/index.html
 [benchmarks]: https://github.com/tutti-audio/arc-lend/blob/main/BENCHMARKS.md
 [design]: https://docs.rs/arc-lend/latest/arc_lend/docs/design/index.html

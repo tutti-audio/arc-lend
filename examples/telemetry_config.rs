@@ -3,7 +3,9 @@
 //!
 //! The workers sit on a hot path (think of a packet or request pipeline) and
 //! read the config once per batch of events. The control thread changes it
-//! now and then, and polls the cell's observables the way a host would.
+//! now and then, so the workers lend it cached: while it is unchanged, a
+//! lend skips the claim and fence. The control thread also polls the cell's
+//! observables the way a host would.
 //!
 //! ```text
 //! cargo run -p arc-lend --example telemetry_config
@@ -41,8 +43,11 @@ fn main() {
             thread::spawn(move || {
                 let mut seen_version = 0;
                 for batch in 0..2_000u64 {
-                    // One lend per batch, passed down as `&Sampling`.
-                    let sampling = reader.lend();
+                    // One lend per batch, passed down as `&Sampling`. Cached,
+                    // since the config rarely changes: the value stays
+                    // announced between batches, which is cheap here because
+                    // a worker never sits idle for long.
+                    let sampling = reader.lend_cached();
                     seen_version = sampling.version;
                     let mut batch_kept = 0;
                     for event in 0..64u64 {
@@ -55,6 +60,9 @@ fn main() {
                     }
                     kept.fetch_add(batch_kept, Ordering::Relaxed);
                 } // the last loan drops here
+                // A cached lend leaves the value announced after the loan.
+                // The reader drops when this thread returns, which clears its
+                // slot; a worker that went idle instead would `release` it.
                 seen_version
             })
         })
